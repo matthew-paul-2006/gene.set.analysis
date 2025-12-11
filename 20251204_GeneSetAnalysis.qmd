@@ -1,0 +1,406 @@
+---
+title: "20251204_GeneSetAnalysis"
+author: 
+  - "Matt Paul"
+  - "Bioinformatics Resource Center"
+  - "Rockefeller University"
+date: "`r format(Sys.Date(), '%m/%d/%Y')`"
+format:
+  html:
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show the code"
+    number_sections: true
+    theme: yeti
+    highlight: tango
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+library(knitr)
+knitr::opts_chunk$set(echo = T, message=F, warning=F, fig.height=5, fig.width=7.5, fig.path='figures/', dev=c('png', 'pdf'))#, cache.lazy = FALSE)
+knitr::opts_chunk$set(cache.extra = rand_seed)
+#knitr::opts_chunk$set(fig.width = 6, fig.height = 5, fig.path = "figures/", dev=c( "png"))
+
+set.seed("42")
+```
+
+```{r, Rdeps}
+library(magrittr)
+library(enrichR)
+library(rio)
+library(stringr)
+library(DESeq2)
+library(ggplot2)
+library(enrichplot)
+library(org.Hs.eg.db)
+library(msigdbr)
+library(dplyr)
+library(gridExtra)
+library(clusterProfiler)
+library(pheatmap)
+library(viridis)
+library(RColorBrewer)
+library(GOSemSim)
+library(DOSE)
+```
+
+
+# Traditional Methods
+
+- ORA - hypergeometric test
+- GSEA 
+
+# Datasets
+
+* Leah Gates - Butyrate supplement added as a metabolite. What happens to gene expression in guts?
+
+```{r}
+
+msig <- msigdbr(species = "human")
+msig %<>% dplyr::filter(gs_cat %in% c("C2"))
+
+t2g_all <- msig %>% dplyr::select("gs_name", "entrez_gene")
+colnames(t2g_all) <- c("TERM", "GENE")
+t2g_all$GENE <- as.character(t2g_all$GENE)
+t2g_all$TERM <- gsub("_", " ", t2g_all$TERM, fixed = TRUE) %>% str_to_sentence()
+
+
+msig <- msigdbr(species = "human")
+msig %<>% dplyr::filter(gs_cat %in% c("C5"))
+msig %<>% dplyr::filter(gs_subcat %in% c("GO:BP"))
+ 
+t2g_GO <- msig %>% dplyr::select("gs_name", "entrez_gene")
+colnames(t2g_GO) <- c("TERM", "GENE")
+t2g_GO$GENE <- as.character(t2g_GO$GENE)
+t2g_GO$TERM <- gsub("_", " ", t2g_GO$TERM, fixed = TRUE) %>% str_to_sentence()
+```
+
+```{r}
+
+tab <- read.delim("data/Group_Butyrate_minus_DMSODEG.xls")
+gene_id <- tab$V1[tab$padj < 0.05 & abs(tab$log2FoldChange) >2]
+gene_name <- tab$V2[tab$padj < 0.05 & abs(tab$log2FoldChange) >2]
+rio::export(as.data.frame(gene_name), "sig_genes.xlsx")
+ord_stat <- tab$stat
+names(ord_stat) <- tab$V1
+ord_stat <- sort(ord_stat, decreasing = T)
+
+dge_go <- enrichGO(gene_id, universe = as.character(tab$V1), OrgDb = org.Hs.eg.db, ont = "BP")
+
+dge_go_res1 <- dge_go
+
+dotplot(dge_go, showCategory = 10) + ggtitle("GO terms associated \nwith each comparison to DMSO\n ORA test") + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) + scale_y_discrete(labels=function(x) str_wrap(x, width=50))
+
+dge_go <- GSEA(ord_stat, TERM2GENE = t2g_GO)
+
+dotplot(dge_go, showCategory = 10) + ggtitle("GO terms associated \nwith each comparison to DMSO\n GSEA test") + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) + scale_y_discrete(labels=function(x) str_wrap(x, width=50))
+
+
+dge_go <- GSEA(ord_stat, TERM2GENE = t2g_all)
+dge_go_res2 <- dge_go
+
+dotplot(dge_go, showCategory = 10) + ggtitle("C2 curated gene sets associated \nwith each comparison to DMSO\n GSEA test") + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) + scale_y_discrete(labels=function(x) str_wrap(x, width=50))
+
+```
+
+```{r}
+
+rio::export(as.data.frame(dge_go_res1), "GOterm_ORA.xlsx")
+
+```
+
+# Traditional Method issues
+
+- Relies on curation - some novel or less studied paths may have no gene sets.
+- Needle in a haystack - sometimes there are lots of significant results from many overlapping/nested gene sets.
+
+These issues can make it more difficult to interpret and find a more focused mechanistic result. 
+
+# New AI Methods
+
+3 main categories:
+
+1) Tools that generate Gene Sets
+
+2) Tools that run Gene Set Analysis
+
+3) Tools that Summarize Results
+
+# Gene Set generation
+
+## Pros/Cons
+
+**Pros:**
+- Can capture novel or less-curated relationships.
+
+**Cons:**
+- Biased toward literature frequency
+
+## Tools
+
+* llm2geneset [[Webtool](https://llm2geneset.streamlit.app/)][[Paper](https://academic.oup.com/bioinformaticsadvances/article/5/1/vbaf054/8075149?login=true)]
+* Lomics [[Webtool](https://lomics.ai/)][[Paper](https://arxiv.org/abs/2407.09089)]
+
+### Lomics
+
+- Python tool and web interface
+- Describe experiment to generate groups
+- Webtool is free, but to self host needs OpenAI key - costs!
+
+### llm2geneset
+
+- Python tool and web interface
+- Describe experiment and also provide the genes to generate groups
+- Requires OpenAI key - costs!
+
+## Lomics in-use [Butyryl]
+
+Query sentence -"butyryl as a regulatory metabolite in the gut"
+
+![lomics input](lomics.png)
+
+### Lomics Butyryl Results
+
+* Seems to prefer a consistent number (though i've seen variation in this)
+
+```{r}
+lomic_res <- read.delim("LOMICS.report_butyrate.gmx",header = T, sep="\t")
+
+butyrate_gs <- lapply(1:nrow(lomic_res), function(y){
+  gs <- lomic_res[nchar(lomic_res[,y])!=0,y]
+  return(gs)
+  })
+
+names(butyrate_gs) <- colnames(lomic_res)
+
+df <- cbind("gset" = names(butyrate_gs),
+            "n"= lengths(butyrate_gs))
+
+DT::datatable(df, rownames = F)
+
+```
+
+* Relevant Butyryl GO terms are very small
+  - None are in our Butyryl group
+
+```{r}
+library(org.Hs.eg.db)
+
+knitr::kable(AnnotationDbi::select(org.Hs.eg.db, keys ="GO:0019605", keytype ="GOALL", columns = "SYMBOL"), caption = "butyrate metabolic process")
+                      
+knitr::kable(AnnotationDbi::select(org.Hs.eg.db, keys ="GO:1903544", keytype ="GOALL", columns = "SYMBOL"), caption = "response to butyrate")                      
+
+```
+
+* What are the Butyryl groups?
+
+```{r}
+
+library(GO.db)
+
+go_terms_list <- as.list(GOTERM)
+go_ids <- names(sort(table(AnnotationDbi::select(org.Hs.eg.db, keys = butyrate_gs[[1]], keytype ="SYMBOL", columns = "GOALL")[,"GOALL"]), decreasing = T)[1:50])
+term_info <- go_terms_list[go_ids] %>% sapply(Term)
+
+
+df <- cbind("gset" = term_info,
+            "n"= sort(table(AnnotationDbi::select(org.Hs.eg.db, keys = butyrate_gs[[1]], keytype ="SYMBOL", columns = "GOALL")[,"GOALL"]), decreasing = T)[1:50])
+
+DT::datatable(df, rownames = F)
+
+
+
+
+
+```
+
+
+* Quick review of genes. This seems like the butyrate gene analysis is catching missed genes. 
+
+- A lot seem to have evidence that they are related to butyrate:
+ * ACSS2 - catalyzes the conversion of butyrate into butyryl-CoA
+ * BCAT1 and BCAT2 - Catalyzes the transamination of butyryl-CoA to produce butyrate
+ * PCYT1B - Catalyzes the conversion of butyryl-CoA to butyrate like ACSS2
+
+# Gene Set Analysis
+
+## Pros/Cons
+
+**Pros:**
+- Can capture novel or less-curated relationships.
+- Handles under-annotated genes.
+
+**Cons:**
+- Generally no stats.
+- Biased toward literature frequency
+
+## Tools
+
+* GSAI [[Webtool](https://idekerlab.ucsd.edu/gsai-hu-et-al-2024-llm-gene-sets/)][[Paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC10543283/)]
+* cGSA [[Webtool](https://www.ncbi.nlm.nih.gov/CBBresearch/Lu/Demo/cGSA/)][[Paper](https://arxiv.org/pdf/2506.04303)]
+
+These tools are generally working through developing specific prompts, then accessory functions to deliver and receive the inputs/outputs to GPT. 
+
+* Use ChatGPT etc, or other models and just query them yourself i.e. BioGPT, BioBERT, PubMedBERT, GenePT, GeneGPT
+[Paper Review](https://pmc.ncbi.nlm.nih.gov/articles/PMC11725441/#:~:text=Gene%20set%20enrichment%20analysis&text=We%20used%20an%20adjusted%20P,and%20Extended%20Data%20Table%204)
+
+### GSAI
+
+- Python tool and web interface
+- Runs it's own summarization of gene roles
+- Self assessed score - based on proportion of genes correspond to a given geneset
+- Webtool is free, but to self host needs OpenAI key - costs!
+
+### Contextual GSA
+
+- Add some additional context
+- Multi-step process
+  * clustering
+  * runs GSEA on each cluster separately
+  * does pathway make sense in context of experiment
+  * summarizes results
+  * human/mouse only
+
+### GeneAgent
+
+  * Annotates genesets (or user provided gene lists)
+  * Uses LLM and domain-specific databases 
+  
+  [This broke when I tried it with our genes as the geneset]
+
+## GSAI in-use
+
+Provide gene names: https://idekerlab.ucsd.edu/gsai/
+
+**Mode:** Process Naming and Analysis
+
+```{r}
+knitr::kable(as.data.frame(read.delim("GSAI.Process_Naming_and_Analysis")))
+```
+
+**Mode:** Biological Process Analysis
+
+```{r}
+knitr::kable(as.data.frame(read.delim("GSAI.Biological.Process.Analysis")))
+
+```
+
+**Mode:** Process Naming and Analysis - Prompt in RU GPT system
+
+```{r}
+knitr::kable(as.data.frame(read.delim("GSAI.Process_Naming_and_Analysis.RU.Llama.process_naming_and_analysis")))
+
+```
+
+**Mode:** Biological Process Analysis - Prompt in RU GPT system
+
+```{r}
+knitr::kable(as.data.frame(read.delim("GSAI.Biological.Process.Analysis.RU.Llama.analysis")))
+
+```
+
+## cGSEA in-use
+
+* Experimental Conditions	- "analysis associated with butyryl metabolite addition in intestinal cells"
+* Research Objectives - "butyryl affects in the gut"
+
+```{r}
+res <- rio::import("cGSEA_results.xlsx")[-(1:7),]
+colnames(res) <- c("Pathway(cGSA)",	"Relevance Score", "Genes",	"Analysis", "Enriched Term",	"Enriched Genes",	"Database")
+
+DT::datatable(res)
+```
+
+# Results Summarization
+
+## Pros/Cons
+
+**Pros:**
+- Good for semantic summarization and parsing redundancy.
+- Should works with any statistical backend (GSEA, ORA etc).
+- Less bias, since the stats are conventional.
+
+**Cons:**
+- Do not get pros of other AI appraoches that look beyond typical databases
+
+## Tools
+
+* TALISMAN [[Github](https://monarch-initiative.github.io/talisman/)][[Paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC10246080/)]
+
+* Biochatter - will run code/tools then pass it to GPT to intepret
+[Web guide](https://biochatter.org/latest/features/tool_chat/)
+
+* Discovera - similar to biochatter but focussed on just GSEA
+- [Paper](https://openreview.net/pdf?id=mpvp5KP8fR)
+
+* Use ChatGPT etc, or other models and just query them
+  i.e. BioGPT, BioBERT, PubMedBERT, GenePT, GeneGPT
+
+## Is this better?
+
+Simpler alternatives?
+
+- Emapplot
+- simplifyEnrichment - automatically make clusters using semantic similarity
+- Weighted/parent-child methods for ORA using TopGO
+
+This is with the GO results from simple ORA using all significant groups according to clusterprofiler.
+
+```{R}
+library(simplifyEnrichment)
+mat <- GO_similarity(as.data.frame(dge_go_res1)$ID)
+simplifyGO(mat)
+
+```
+
+```{R, eval=F}
+library(simplifyEnrichment)
+
+# t2g_all. <- t2g_all[1:10000,]
+
+terms <- unique(t2g_all$TERM)
+t2g_list <- lapply(1:length(terms), function(x){
+   myexport <- pull(t2g_all[pull(t2g_all,1) %in% terms[x],],2) %>% unique()
+})
+names(t2g_list) <- terms
+# t2g_list <- split(t2g_all, f= t2g_all$TERM)
+
+t2g_list_sub <- t2g_list[names(t2g_list) %in% as.data.frame(dge_go_res2)$ID]
+
+mat <- simplifyEnrichment::term_similarity(t2g_list_sub, all=t2g_list)
+simplifyEnrichment::simplifyEnrichment(mat)
+
+gl <- t2g_list_sub
+all <- t2g_list
+
+gl <- lapply(gl, intersect, all)
+gl <- lapply(gl, function(x) as.numeric(factor(x, levels = all)))
+n <- length(gl)
+mg <- matrix(0, ncol = length(all), nrow = n) 
+ 
+```
+
+## LLM powered semantic similarity in R
+
+MAPA - https://www.shen-lab.org/mapa-tutorial/
+- wraps and extenion of semantic similarity approach of clusterprofiler
+- also gives LLM options - can choose between several APIs.
+
+
+## One last note - scRNAseq
+
+There are some additional tools which focus on scRNAseq and are ofter intertwined with cell type annotation
+
+- [DeepGSEA](https://academic.oup.com/bioinformatics/article/40/7/btae434/7702331)
+
+
+
+# Session Information
+
+```{r}
+
+devtools::session_info()
+
+```
